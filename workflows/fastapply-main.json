@@ -1,0 +1,310 @@
+{
+  "name": "FastApply - Recherche d'emploi IA",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "FastApply - Trouvez votre emploi id\u00e9al",
+        "formDescription": "Uploadez votre CV et recevez des offres correspondantes avec analyse de compatibilit\u00e9. 100% gratuit.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Votre CV (PDF)",
+              "fieldType": "file",
+              "acceptFileTypes": ".pdf",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Poste recherch\u00e9",
+              "fieldType": "text",
+              "placeholder": "ex: D\u00e9veloppeur Python, Chef de projet IT",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Localisation souhait\u00e9e",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  { "option": "Toute la France (mobile)" },
+                  { "option": "Paris / \u00cele-de-France" },
+                  { "option": "Lyon" },
+                  { "option": "Marseille" },
+                  { "option": "Toulouse" },
+                  { "option": "Lille" },
+                  { "option": "Nice" },
+                  { "option": "Nantes" },
+                  { "option": "Bordeaux" },
+                  { "option": "Strasbourg" },
+                  { "option": "Montpellier" },
+                  { "option": "Rennes" }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Type de contrat",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  { "option": "Tous types" },
+                  { "option": "CDI" },
+                  { "option": "CDD" },
+                  { "option": "Int\u00e9rim" },
+                  { "option": "Stage" },
+                  { "option": "Alternance" },
+                  { "option": "Freelance" }
+                ]
+              },
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode"
+      },
+      "id": "form-trigger",
+      "name": "Formulaire FastApply",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "binaryPropertyName": "Votre_CV__PDF_",
+        "options": {}
+      },
+      "id": "extract-pdf",
+      "name": "Extraire texte du PDF",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer YOUR_GROQ_API_KEY" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"model\": \"llama-3.3-70b-versatile\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a CV parser. You will receive raw text extracted from a PDF file. It may contain PDF metadata, formatting codes, and binary artifacts \u2014 IGNORE all of that. Extract ONLY the candidate's real information. Output ONLY a valid JSON object with no other text before or after. Schema: {\\\"full_name\\\": str, \\\"email\\\": str, \\\"phone\\\": str, \\\"current_title\\\": str, \\\"skills\\\": [str], \\\"experience\\\": [{\\\"title\\\": str, \\\"company\\\": str, \\\"duration\\\": str}], \\\"education\\\": [{\\\"degree\\\": str, \\\"institution\\\": str}], \\\"summary\\\": str}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify(($json.data || '').substring(0, 3000)) }}\n    }\n  ],\n  \"max_tokens\": 2000,\n  \"temperature\": 0.1\n}",
+        "options": {}
+      },
+      "id": "groq-parse-cv",
+      "name": "Groq - Parser CV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0],
+      "onError": "continueRegularOutput",
+      "settings": {
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 15000
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.adzuna.com/v1/api/jobs/fr/search/1?app_id=YOUR_ADZUNA_APP_ID&app_key=YOUR_ADZUNA_APP_KEY&results_per_page=25&what={{ encodeURIComponent($('Formulaire FastApply').item.json['Poste recherch\u00e9']) }}{{ $('Formulaire FastApply').item.json['Localisation souhait\u00e9e'].includes('mobile') ? '' : '&where=' + encodeURIComponent($('Formulaire FastApply').item.json['Localisation souhait\u00e9e']) }}&content-type=application/json&max_days_old=30",
+        "options": {}
+      },
+      "id": "adzuna-search",
+      "name": "Adzuna - Recherche",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 0],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normaliser et filtrer les offres Adzuna\nconst input = $input.first().json;\nconst results = input.results || [];\nconst contractFilter = $('Formulaire FastApply').first().json['Type de contrat'];\n\nconst contractMap = {\n  'CDI': ['permanent', 'cdi', 'full_time'],\n  'CDD': ['contract', 'cdd', 'temporary', 'fixed'],\n  'Int\\u00e9rim': ['interim', 'temp'],\n  'Stage': ['stage', 'internship', 'intern'],\n  'Alternance': ['alternance', 'apprenticeship', 'apprenti'],\n  'Freelance': ['freelance', 'independent', 'consultant']\n};\n\nconst excludeKeywords = ['alternance', 'apprenti', 'school', '\\u00e9cole', 'formation', 'intern', 'stage'];\n\nconst jobs = results.map(job => {\n  const contractType = job.contract_time || job.contract_type || '';\n  return {\n    source: 'Adzuna',\n    title: job.title || '',\n    company: job.company?.display_name || 'Non sp\\u00e9cifi\\u00e9',\n    location: job.location?.display_name || '',\n    contract: contractType,\n    description: (job.description || '').substring(0, 500),\n    url: job.redirect_url || '',\n    salary: job.salary_is_predicted === '1' \n      ? `~${Math.round(job.salary_min || 0)}\\u20ac - ${Math.round(job.salary_max || 0)}\\u20ac/an (estim\\u00e9)` \n      : job.salary_min \n        ? `${Math.round(job.salary_min)}\\u20ac - ${Math.round(job.salary_max || job.salary_min)}\\u20ac/an`\n        : 'Non sp\\u00e9cifi\\u00e9'\n  };\n});\n\nlet filtered = jobs;\nif (contractFilter !== 'Tous types') {\n  const allowed = contractMap[contractFilter] || [];\n  filtered = jobs.filter(job => {\n    const c = (job.contract + ' ' + job.title + ' ' + job.company + ' ' + job.description).toLowerCase();\n    if (contractFilter === 'CDI') {\n      const isExcluded = excludeKeywords.some(kw => c.includes(kw));\n      if (isExcluded) return false;\n    }\n    if (!job.contract) return true;\n    return allowed.some(kw => c.includes(kw));\n  });\n}\n\nif (filtered.length === 0) {\n  return [{ json: { jobs: [], hasResults: false } }];\n}\n\nreturn [{ json: { jobs: filtered.slice(0, 5), hasResults: true } }];"
+      },
+      "id": "normalize",
+      "name": "Normaliser offres",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "" },
+          "conditions": [
+            {
+              "id": "has-results",
+              "leftValue": "={{ $json.hasResults }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-results",
+      "name": "Des r\u00e9sultats ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer YOUR_GROQ_API_KEY" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"model\": \"llama-3.3-70b-versatile\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"Tu es un conseiller carri\\u00e8re expert. Analyse chaque offre par rapport au CV.\\n\\nR\\u00e8gles OBLIGATOIRES :\\n1. strengths: cite les comp\\u00e9tences/exp\\u00e9riences PRECISES du CV qui r\\u00e9pondent aux exigences de CETTE offre. Mentionne les technologies, outils ou m\\u00e9thodes du CV qui matchent. Ne dis JAMAIS juste 'exp\\u00e9rience en d\\u00e9veloppement' - sois pr\\u00e9cis.\\n2. gaps: cite ce que CETTE offre demande et que le CV NE mentionne PAS. Nomme les technologies ou comp\\u00e9tences manquantes.\\n3. match_reason: 1 phrase mentionnant le poste ET l'entreprise.\\n4. Chaque offre DOIT avoir une analyse DIFFERENTE.\\n5. Trie par score DECROISSANT (du plus haut au plus bas).\\n\\nJSON: {\\\"ranked_jobs\\\": [{\\\"job_index\\\": number, \\\"relevance_score\\\": 0-100, \\\"strengths\\\": [str], \\\"gaps\\\": [str], \\\"match_reason\\\": str}]}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify('CV :\\n' + $('Groq - Parser CV').first().json.choices[0].message.content + '\\n\\nOffres (index = position dans le tableau) :\\n' + JSON.stringify($json.jobs.map((j, i) => ({i, title: j.title, company: j.company, desc: j.description})))) }}\n    }\n  ],\n  \"response_format\": { \"type\": \"json_object\" },\n  \"max_tokens\": 3000,\n  \"temperature\": 0.3\n}",
+        "options": {}
+      },
+      "id": "groq-matching",
+      "name": "Groq - Matching",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, -80],
+      "onError": "continueRegularOutput",
+      "settings": {
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 15000
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fusionner les rankings avec les donn\u00e9es d'offres et trier par score\nconst groqResponse = $('Groq - Matching').first().json;\nconst matchingResult = JSON.parse(groqResponse.choices[0].message.content);\nconst allJobs = $('Normaliser offres').first().json.jobs;\nconst rankedJobs = matchingResult.ranked_jobs || [];\n\nconst enrichedJobs = rankedJobs.map(rank => {\n  const job = allJobs[rank.job_index] || {};\n  return {\n    ...job,\n    relevance_score: rank.relevance_score,\n    strengths: rank.strengths || [],\n    gaps: rank.gaps || [],\n    match_reason: rank.match_reason || ''\n  };\n}).filter(job => job.title);\n\n// Trier par score d\u00e9croissant (au cas o\u00f9 Groq ne l'a pas fait)\nenrichedJobs.sort((a, b) => b.relevance_score - a.relevance_score);\n\nreturn [{ json: { ranked_jobs: enrichedJobs } }];"
+      },
+      "id": "merge-rankings",
+      "name": "Fusionner Rankings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, -80]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Construire la page HTML de r\u00e9sultats\nconst rankedJobs = $('Fusionner Rankings').first().json.ranked_jobs;\nlet cvData;\ntry {\n  const raw = $('Groq - Parser CV').first().json.choices[0].message.content;\n  const jsonMatch = raw.match(/\\{[\\s\\S]*\\}/);\n  cvData = JSON.parse(jsonMatch ? jsonMatch[0] : raw);\n} catch(e) {\n  const raw = $('Groq - Parser CV').first().json.choices[0].message.content || '';\n  const nameMatch = raw.match(/full_name[\"']?\\s*[:=]\\s*[\"']([^\"']+)[\"']/i);\n  cvData = { full_name: nameMatch ? nameMatch[1] : 'Candidat' };\n}\nconst formData = $('Formulaire FastApply').first().json;\n\nlet jobCards = '';\nfor (let i = 0; i < rankedJobs.length; i++) {\n  const job = rankedJobs[i];\n  const scoreColor = job.relevance_score >= 70 ? '#16a34a' : job.relevance_score >= 40 ? '#ca8a04' : '#dc2626';\n  \n  jobCards += `\n  <div style=\"border:1px solid #e2e8f0;border-radius:12px;padding:20px;margin:16px 0;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,0.1);\">\n    <div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;\">\n      <span style=\"font-size:28px;font-weight:bold;color:${scoreColor};\">${job.relevance_score}/100</span>\n      <span style=\"background:#f1f5f9;padding:4px 12px;border-radius:20px;font-size:13px;color:#64748b;\">${job.source}</span>\n    </div>\n    <h3 style=\"margin:0 0 8px 0;font-size:18px;\"><a href=\"${job.url}\" target=\"_blank\" style=\"color:#2563eb;text-decoration:none;\">${job.title}</a></h3>\n    <p style=\"margin:0 0 8px 0;color:#475569;\"><strong>${job.company}</strong> &mdash; ${job.location}${job.contract ? ' | ' + job.contract : ''}</p>\n    <p style=\"margin:0 0 4px 0;color:#64748b;font-size:13px;\">Salaire : ${job.salary}</p>\n    <p style=\"margin:0 0 12px 0;color:#64748b;font-size:14px;\">${job.match_reason}</p>\n    <div style=\"margin-bottom:8px;\">\n      <strong style=\"color:#16a34a;\">Points forts :</strong>\n      <ul style=\"margin:4px 0;padding-left:20px;\">${(job.strengths || []).map(s => '<li style=\"color:#374151;font-size:14px;\">' + s + '</li>').join('')}</ul>\n    </div>\n    ${job.gaps && job.gaps.length > 0 ? '<div><strong style=\"color:#ca8a04;\">Axes d\\'am\\u00e9lioration :</strong><ul style=\"margin:4px 0;padding-left:20px;\">' + job.gaps.map(g => '<li style=\"color:#374151;font-size:14px;\">' + g + '</li>').join('') + '</ul></div>' : ''}\n    <div style=\"margin-top:12px;\"><a href=\"${job.url}\" target=\"_blank\" style=\"background:#2563eb;color:#fff;padding:8px 20px;border-radius:8px;text-decoration:none;font-size:14px;display:inline-block;\">Postuler</a></div>\n  </div>`;\n}\n\nconst html = `\n<div style=\"font-family:'Segoe UI',Arial,sans-serif;max-width:900px;margin:0 auto;padding:20px;background:#f8fafc;\">\n  <div style=\"text-align:center;margin-bottom:30px;\">\n    <h1 style=\"color:#1e293b;margin:0;\">R\\u00e9sultats FastApply</h1>\n    <p style=\"color:#64748b;font-size:16px;\">pour <strong>${cvData.full_name || 'Candidat'}</strong></p>\n  </div>\n  \n  <div style=\"background:#fff;border-radius:12px;padding:16px 24px;margin-bottom:24px;border:1px solid #e2e8f0;\">\n    <p style=\"margin:4px 0;\"><strong>Poste :</strong> ${formData['Poste recherch\\u00e9']}</p>\n    <p style=\"margin:4px 0;\"><strong>Localisation :</strong> ${formData['Localisation souhait\\u00e9e']}</p>\n    <p style=\"margin:4px 0;\"><strong>Contrat :</strong> ${formData['Type de contrat']}</p>\n    <p style=\"margin:4px 0;\"><strong>Offres trouv\\u00e9es :</strong> ${$('Normaliser offres').first().json.jobs.length} | <strong>Analys\\u00e9es :</strong> ${rankedJobs.length}</p>\n  </div>\n\n  <h2 style=\"color:#1e293b;\">Top ${rankedJobs.length} Offres Correspondantes</h2>\n  ${jobCards}\n  \n  <div style=\"text-align:center;margin-top:40px;padding:20px;border-top:1px solid #e2e8f0;\">\n    <p style=\"color:#94a3b8;font-size:13px;\">G\\u00e9n\\u00e9r\\u00e9 par FastApply</p>\n  </div>\n</div>`;\n\nreturn [{ json: { response: html } }];"
+      },
+      "id": "build-html",
+      "name": "Construire HTML R\u00e9sultats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, -80]
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "showText",
+        "responseText": "={{ $json.response }}"
+      },
+      "id": "form-end-results",
+      "name": "Afficher R\u00e9sultats",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [1980, -80]
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "showText",
+        "responseText": "<div style=\"font-family:'Segoe UI',Arial,sans-serif;max-width:600px;margin:40px auto;text-align:center;padding:40px;\">\n  <h2 style=\"color:#dc2626;\">Aucune offre trouv\u00e9e</h2>\n  <p style=\"color:#64748b;font-size:16px;\">Nous n'avons pas trouv\u00e9 d'offres correspondant \u00e0 vos crit\u00e8res.</p>\n  <p style=\"color:#64748b;\">Essayez avec :</p>\n  <ul style=\"text-align:left;display:inline-block;color:#475569;\">\n    <li>Un intitul\u00e9 de poste diff\u00e9rent ou plus g\u00e9n\u00e9ral</li>\n    <li>Une localisation plus large</li>\n    <li>Un type de contrat diff\u00e9rent</li>\n  </ul>\n</div>"
+      },
+      "id": "form-end-no-results",
+      "name": "Aucun r\u00e9sultat",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [1320, 120]
+    }
+  ],
+  "connections": {
+    "Formulaire FastApply": {
+      "main": [
+        [
+          { "node": "Extraire texte du PDF", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Extraire texte du PDF": {
+      "main": [
+        [
+          { "node": "Groq - Parser CV", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Groq - Parser CV": {
+      "main": [
+        [
+          { "node": "Adzuna - Recherche", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Adzuna - Recherche": {
+      "main": [
+        [
+          { "node": "Normaliser offres", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Normaliser offres": {
+      "main": [
+        [
+          { "node": "Des r\u00e9sultats ?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Des r\u00e9sultats ?": {
+      "main": [
+        [
+          { "node": "Groq - Matching", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Aucun r\u00e9sultat", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Groq - Matching": {
+      "main": [
+        [
+          { "node": "Fusionner Rankings", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fusionner Rankings": {
+      "main": [
+        [
+          { "node": "Construire HTML R\u00e9sultats", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Construire HTML R\u00e9sultats": {
+      "main": [
+        [
+          { "node": "Afficher R\u00e9sultats", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "FastApply" },
+    { "name": "AI" },
+    { "name": "Job Search" },
+    { "name": "Gratuit" }
+  ],
+  "triggerCount": 1
+}
